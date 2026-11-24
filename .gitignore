@@ -1,0 +1,16 @@
+reference/
+LEARNING_GUIDE.md
+
+# Py env
+__pycache__/
+*.py[cod]
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & artifacts
+.env
+data/
+*.jsonl
