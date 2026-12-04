@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.pytest_cache
+.ruff_cache
+__pycache__
+**/__pycache__
+reference
+LEARNING_GUIDE.md
+tests
+scripts
+data
+*.jsonl

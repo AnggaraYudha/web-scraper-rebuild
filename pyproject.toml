@@ -1,7 +1,7 @@
 [project]
 name = "web-scraper"
 version = "0.1.0"
-description = "Add your description here"
+description = "Modular async Python 3.14 web discovery, stealth fetching, and article extraction engine."
 readme = "README.md"
 authors = [
     { name = "AnggaraYudha", email = "anggarayudha1043@gmail.com" }
