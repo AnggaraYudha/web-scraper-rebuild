@@ -25,6 +25,7 @@ from web_scraper.models import (
     JsonlWriter,
     ScrapeConfig,
 )
+from web_scraper.settings import ScraperSettings
 from web_scraper.stealth import BrowserFetcher, FetchResult, HttpFetcher
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ __all__ = [
     "HttpFetcher",
     "JsonlWriter",
     "ScrapeConfig",
+    "ScraperSettings",
     "SearchAdapter",
     "build_search_query",
     "compute_content_hash",

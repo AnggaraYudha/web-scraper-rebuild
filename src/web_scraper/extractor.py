@@ -126,6 +126,7 @@ def extract_article(
     *,
     seed_keyword: str,
     scraped_at: datetime | None = None,
+    min_article_words: int = MIN_ARTICLE_WORDS,
 ) -> ArticleRecord:
     """Extract clean article text and metadata into a validated ArticleRecord."""
     now_utc = coerce_utc_datetime(scraped_at) if scraped_at is not None else datetime.now(UTC)
@@ -185,7 +186,7 @@ def extract_article(
         is_date_estimated = True
         has_resolved_date = False
 
-    if word_count < MIN_ARTICLE_WORDS:
+    if word_count < min_article_words:
         status = ExtractionStatus.TOO_SHORT_OR_BLOCKED
     elif has_resolved_date:
         status = ExtractionStatus.SUCCESS

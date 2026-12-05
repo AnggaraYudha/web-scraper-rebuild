@@ -321,3 +321,38 @@ async def test_discovery_engine_max_results_hard_cap() -> None:
         "https://reuters.com/3",
     ]
     assert fetcher.fetch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_discovery_engine_none_early_stop_crawls_past_known_page() -> None:
+    p1 = _ddg_page(["https://reuters.com/1", "https://reuters.com/2"], next_s="2")
+    p2 = _ddg_page(["https://reuters.com/3"])
+    fetcher = _fake_fetcher(
+        [
+            FetchResult(
+                "https://html.duckduckgo.com/html/?q=ai+policy",
+                200,
+                p1,
+                "https://html.duckduckgo.com/html/?q=ai+policy",
+            ),
+            FetchResult(
+                "https://html.duckduckgo.com/html/?q=ai+policy&s=2",
+                200,
+                p2,
+                "https://html.duckduckgo.com/html/?q=ai+policy&s=2",
+            ),
+        ]
+    )
+    cfg = ScrapeConfig(
+        seed_keyword="ai policy",
+        search_engines=["duckduckgo"],
+        max_results=10,
+        early_stop_threshold=None,
+    )
+
+    # Page 1 is 100% known, yet early_stop_threshold=None continues to Page 2!
+    results = await DiscoveryEngine(fetcher).discover(
+        cfg, known_urls={"https://reuters.com/1", "https://reuters.com/2"}
+    )
+    assert fetcher.fetch.await_count == 2
+    assert [c.url for c in results] == ["https://reuters.com/3"]

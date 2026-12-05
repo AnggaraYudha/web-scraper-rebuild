@@ -12,22 +12,12 @@ from curl_cffi.requests import AsyncSession
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 from playwright_stealth import Stealth
 
-DEFAULT_USER_AGENTS: tuple[str, ...] = (
-    (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    (
-        "Mozilla/5.0 (X11; Linux x86_64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
+from web_scraper.settings import (
+    DEFAULT_LOCALE,
+    DEFAULT_TIMEZONE_ID,
+    DEFAULT_USER_AGENTS,
+    DEFAULT_VIEWPORT,
 )
-
-DEFAULT_VIEWPORT: dict[str, int] = {"width": 1366, "height": 768}
 
 
 @dataclass(slots=True)
@@ -62,6 +52,7 @@ class HttpFetcher:
         max_backoff_jitter: float = 0.5,
         timeout: float = 30.0,
         user_agents: Sequence[str] = DEFAULT_USER_AGENTS,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         if min_delay < 0 or max_delay < min_delay:
             raise ValueError("min_delay must be >= 0 and max_delay >= min_delay")
@@ -83,6 +74,7 @@ class HttpFetcher:
         self.timeout = timeout
         self._user_agents = tuple(user_agents)
         self._ua_index = 0
+        self.locale = locale
         self._session: AsyncSession | None = None
 
     async def __aenter__(self) -> Self:
@@ -132,7 +124,10 @@ class HttpFetcher:
             await asyncio.sleep(random.uniform(self.min_delay, self.max_delay))
 
         for attempt in range(self.max_retries + 1):
-            request_headers = {"User-Agent": self._next_user_agent()}
+            request_headers = {
+                "User-Agent": self._next_user_agent(),
+                "Accept-Language": self.locale,
+            }
             if headers:
                 request_headers.update(headers)
 
@@ -202,8 +197,8 @@ class BrowserFetcher:
         headless: bool = True,
         use_stealth: bool = True,
         viewport: dict[str, int] | None = None,
-        locale: str = "en-US",
-        timezone_id: str = "America/New_York",
+        locale: str = DEFAULT_LOCALE,
+        timezone_id: str = DEFAULT_TIMEZONE_ID,
         user_agent: str | None = None,
         timeout_ms: int = 30_000,
         stealth_kwargs: dict[str, Any] | None = None,

@@ -11,6 +11,7 @@ from lxml import html as lxml_html
 
 from web_scraper.extractor import normalize_url
 from web_scraper.models import DiscoveryCandidate, ScrapeConfig, coerce_utc_datetime
+from web_scraper.settings import google_news_locale_params
 from web_scraper.stealth import HttpFetcher
 
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
@@ -200,9 +201,9 @@ class GoogleNewsRssAdapter:
         self,
         fetcher: HttpFetcher,
         *,
-        hl: str = "en-US",
-        gl: str = "US",
-        ceid: str = "US:en",
+        hl: str | None = None,
+        gl: str | None = None,
+        ceid: str | None = None,
     ) -> None:
         self.fetcher = fetcher
         self.hl = hl
@@ -211,7 +212,15 @@ class GoogleNewsRssAdapter:
 
     async def iter_pages(self, config: ScrapeConfig) -> AsyncIterator[list[DiscoveryCandidate]]:
         query = build_search_query(config.seed_keyword, config.target_domains, config.date_range)
-        params = urlencode({"q": query, "hl": self.hl, "gl": self.gl, "ceid": self.ceid})
+        default_hl, default_gl, default_ceid = google_news_locale_params(config.locale)
+        params = urlencode(
+            {
+                "q": query,
+                "hl": self.hl or default_hl,
+                "gl": self.gl or default_gl,
+                "ceid": self.ceid or default_ceid,
+            }
+        )
         result = await self.fetcher.fetch(f"{GOOGLE_NEWS_RSS_URL}?{params}")
         if result.error is not None or not result.html:
             return
@@ -411,13 +420,14 @@ class DiscoveryEngine:
         *,
         adapters: Mapping[str, SearchAdapter] | None = None,
         rss_feed_urls: Sequence[str] | None = None,
+        max_pages: int = 5,
     ) -> None:
         if adapters is not None:
             self._adapters: dict[str, SearchAdapter] = {k.lower(): v for k, v in adapters.items()}
         else:
             google = GoogleNewsRssAdapter(fetcher)
             bing = BingNewsRssAdapter(fetcher)
-            ddg = DuckDuckGoAdapter(fetcher)
+            ddg = DuckDuckGoAdapter(fetcher, max_pages=max_pages)
             rss = DirectRssAdapter(fetcher, feed_urls=rss_feed_urls)
             self._adapters = {
                 "google": google,
@@ -478,7 +488,10 @@ class DiscoveryEngine:
                         return results
 
                 known_ratio = known_on_page / len(page)
-                if known_ratio >= config.early_stop_threshold:
+                if (
+                    config.early_stop_threshold is not None
+                    and known_ratio >= config.early_stop_threshold
+                ):
                     break
 
         return results

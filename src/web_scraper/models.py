@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from web_scraper.settings import DEFAULT_LOCALE, DEFAULT_TIMEZONE_ID
+
 
 def coerce_utc_datetime(value: Any) -> datetime:
     """Parse an ISO-8601 string or datetime and normalize it to aware UTC."""
@@ -64,7 +66,9 @@ class ScrapeConfig(BaseModel):
     target_domains: list[str] | None = None
     date_range: tuple[UtcDatetime, UtcDatetime] | None = None
     max_results: int = Field(default=50, ge=1)
-    early_stop_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
+    early_stop_threshold: float | None = Field(default=0.8, ge=0.0, le=1.0)
+    locale: str = Field(default=DEFAULT_LOCALE, min_length=2)
+    timezone_id: str = Field(default=DEFAULT_TIMEZONE_ID, min_length=1)
     # Exclude from serialization because Callables aren't JSON-serializable and sets can be huge.
     known_urls: set[str] | Callable[[str], bool] = Field(default_factory=set, exclude=True)
 

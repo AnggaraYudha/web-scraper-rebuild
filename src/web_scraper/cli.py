@@ -24,6 +24,7 @@ from web_scraper.models import (
     ScrapeConfig,
     serialize_utc_datetime,
 )
+from web_scraper.settings import DEFAULT_LOCALE, DEFAULT_TIMEZONE_ID, ScraperSettings
 from web_scraper.stealth import BrowserFetcher, FetchResult, HttpFetcher
 
 
@@ -106,11 +107,14 @@ async def run_scrape(
     *,
     known_urls: set[str] | Callable[[str], bool] | None = None,
     output_writer: Any = None,
-    concurrency: int = 3,
+    concurrency: int | None = None,
     browser_fallback: bool = False,
+    settings: ScraperSettings | None = None,
 ) -> list[ArticleRecord]:
     """Run end-to-end discovery, concurrent fetching, extraction, and telemetry."""
-    if concurrency < 1:
+    active_settings = settings or ScraperSettings()
+    effective_concurrency = active_settings.concurrency if concurrency is None else concurrency
+    if effective_concurrency < 1:
         raise ValueError("concurrency must be >= 1")
 
     logger = get_logger()
@@ -122,7 +126,7 @@ async def run_scrape(
         seed_keyword=config.seed_keyword,
         search_engines=config.search_engines,
         max_results=config.max_results,
-        concurrency=concurrency,
+        concurrency=effective_concurrency,
         browser_fallback=browser_fallback,
     )
 
@@ -130,8 +134,20 @@ async def run_scrape(
     candidates: list[DiscoveryCandidate] = []
 
     async with AsyncExitStack() as stack:
-        http_fetcher = await stack.enter_async_context(HttpFetcher())
-        engine = DiscoveryEngine(http_fetcher)
+        http_fetcher = await stack.enter_async_context(
+            HttpFetcher(
+                impersonate=active_settings.impersonate,
+                min_delay=active_settings.min_delay,
+                max_delay=active_settings.max_delay,
+                max_retries=active_settings.max_retries,
+                base_backoff=active_settings.base_backoff,
+                max_backoff_jitter=active_settings.max_backoff_jitter,
+                timeout=active_settings.http_timeout,
+                user_agents=active_settings.user_agents,
+                locale=config.locale,
+            )
+        )
+        engine = DiscoveryEngine(http_fetcher, max_pages=active_settings.max_pages)
         candidates = await engine.discover(config, known_urls=known_urls)
         _log_event(
             logger,
@@ -148,10 +164,19 @@ async def run_scrape(
             # Serialize first launch so concurrent fallbacks share one Chromium instance.
             async with browser_lock:
                 if browser_fetcher is None:
-                    browser_fetcher = await stack.enter_async_context(BrowserFetcher())
+                    browser_fetcher = await stack.enter_async_context(
+                        BrowserFetcher(
+                            headless=active_settings.browser_headless,
+                            use_stealth=active_settings.browser_use_stealth,
+                            viewport=active_settings.viewport,
+                            locale=config.locale,
+                            timezone_id=config.timezone_id,
+                            timeout_ms=active_settings.browser_timeout_ms,
+                        )
+                    )
                 return browser_fetcher
 
-        semaphore = asyncio.Semaphore(concurrency)
+        semaphore = asyncio.Semaphore(effective_concurrency)
 
         async def process_candidate(candidate: DiscoveryCandidate) -> ArticleRecord:
             async with semaphore:
@@ -166,6 +191,7 @@ async def run_scrape(
                     fetch_result,
                     effective_candidate,
                     seed_keyword=config.seed_keyword,
+                    min_article_words=active_settings.min_article_words,
                 )
 
                 if browser_fallback and _needs_browser_fallback(fetch_result, record):
@@ -189,6 +215,7 @@ async def run_scrape(
                         browser_result,
                         browser_candidate,
                         seed_keyword=config.seed_keyword,
+                        min_article_words=active_settings.min_article_words,
                     )
                     # Keep the original partial record if Chromium itself failed/timed out.
                     if (
@@ -267,8 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--early-stop",
         type=float,
-        default=0.8,
-        help="Early-stop known URL ratio threshold 0.0-1.0 (default: 0.8).",
+        default=None,
+        help="Optional early-stop known URL ratio threshold 0.0-1.0 (default: disabled).",
     )
     parser.add_argument(
         "--known-urls-file",
@@ -291,6 +318,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--browser-fallback",
         action="store_true",
         help="Retry failed or short/blocked HTTP fetches via headless Chromium.",
+    )
+    parser.add_argument(
+        "--locale",
+        default=DEFAULT_LOCALE,
+        help=f"BCP-47 locale for search and browser headers (default: {DEFAULT_LOCALE}).",
+    )
+    parser.add_argument(
+        "--timezone",
+        default=DEFAULT_TIMEZONE_ID,
+        help=f"IANA timezone for headless browser context (default: {DEFAULT_TIMEZONE_ID}).",
     )
     return parser
 
@@ -317,6 +354,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         date_range=date_range,
         max_results=args.max_results,
         early_stop_threshold=args.early_stop,
+        locale=args.locale,
+        timezone_id=args.timezone,
         known_urls=known_urls,
     )
 
