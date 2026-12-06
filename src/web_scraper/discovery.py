@@ -1,5 +1,6 @@
 """Multi-engine URL discovery, feed parsing, and incremental early-step pagination."""
 
+import json
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from lxml import html as lxml_html
 
 from web_scraper.extractor import normalize_url
 from web_scraper.models import DiscoveryCandidate, ScrapeConfig, coerce_utc_datetime
-from web_scraper.settings import google_news_locale_params
+from web_scraper.settings import DEFAULT_SEARXNG_URL, google_news_locale_params
 from web_scraper.stealth import HttpFetcher
 
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
@@ -193,7 +194,7 @@ class SearchAdapter(Protocol):
 
 
 class GoogleNewsRssAdapter:
-    """Goodle News RSS search adapter."""
+    """Google News RSS search adapter."""
 
     name = "google"
 
@@ -411,6 +412,87 @@ class DirectRssAdapter:
                 yield candidates
 
 
+class SearxngAdapter:
+    """Self-hosted SearXNG JSON metasearch adapter for general web discovery."""
+
+    name = "searxng"
+
+    def __init__(
+        self,
+        fetcher: HttpFetcher,
+        *,
+        base_url: str = DEFAULT_SEARXNG_URL,
+        max_pages: int = 5,
+        categories: str | None = None,
+        engines: str | None = None,
+    ) -> None:
+        cleaned_url = base_url.strip().rstrip("/")
+        if not cleaned_url:
+            raise ValueError("base_url must not be blank")
+        if max_pages < 1:
+            raise ValueError("max_pages must be >= 1")
+
+        self.fetcher = fetcher
+        self.base_url = cleaned_url
+        self.max_pages = max_pages
+        self.categories = categories
+        self.engines = engines
+
+    async def iter_pages(self, config: ScrapeConfig) -> AsyncIterator[list[DiscoveryCandidate]]:
+        query = build_search_query(config.seed_keyword, config.target_domains, config.date_range)
+        rank = 1
+
+        for pageno in range(1, self.max_pages + 1):
+            query_params: dict[str, str] = {
+                "q": query,
+                "format": "json",
+                "pageno": str(pageno),
+                "language": config.locale,
+            }
+            if self.categories:
+                query_params["categories"] = self.categories
+            if self.engines:
+                query_params["engines"] = self.engines
+
+            result = await self.fetcher.fetch(f"{self.base_url}/search?{urlencode(query_params)}")
+            if result.error is not None or not result.html:
+                break
+
+            try:
+                payload = json.loads(result.html)
+            except json.JSONDecodeError:
+                break
+
+            raw_results = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(raw_results, list) or not raw_results:
+                break
+
+            page_candidates: list[DiscoveryCandidate] = []
+            for item in raw_results:
+                if not isinstance(item, dict):
+                    continue
+                raw_url = item.get("url")
+                if not isinstance(raw_url, str) or not raw_url.strip():
+                    continue
+
+                snippet = _strip_html(item.get("content")) or _strip_html(item.get("title"))
+                pub_date = _parse_pub_date(item.get("publishedDate"))
+                page_candidates.append(
+                    DiscoveryCandidate(
+                        url=unwrap_redirect_url(raw_url),
+                        search_engine=self.name,
+                        serp_rank=rank,
+                        serp_snippet=snippet,
+                        serp_published_at=pub_date,
+                    )
+                )
+                rank += 1
+
+            if not page_candidates:
+                break
+            yield page_candidates
+
+
 class DiscoveryEngine:
     """Orchestrates discovery adapters with deduplication and early-stop pagination."""
 
@@ -421,6 +503,7 @@ class DiscoveryEngine:
         adapters: Mapping[str, SearchAdapter] | None = None,
         rss_feed_urls: Sequence[str] | None = None,
         max_pages: int = 5,
+        searxng_base_url: str = DEFAULT_SEARXNG_URL,
     ) -> None:
         if adapters is not None:
             self._adapters: dict[str, SearchAdapter] = {k.lower(): v for k, v in adapters.items()}
@@ -429,6 +512,7 @@ class DiscoveryEngine:
             bing = BingNewsRssAdapter(fetcher)
             ddg = DuckDuckGoAdapter(fetcher, max_pages=max_pages)
             rss = DirectRssAdapter(fetcher, feed_urls=rss_feed_urls)
+            searxng = SearxngAdapter(fetcher, base_url=searxng_base_url, max_pages=max_pages)
             self._adapters = {
                 "google": google,
                 "google_news_rss": google,
@@ -437,6 +521,7 @@ class DiscoveryEngine:
                 "duckduckgo": ddg,
                 "ddg": ddg,
                 "rss": rss,
+                "searxng": searxng,
             }
 
     @staticmethod

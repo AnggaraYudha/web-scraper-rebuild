@@ -24,7 +24,12 @@ from web_scraper.models import (
     ScrapeConfig,
     serialize_utc_datetime,
 )
-from web_scraper.settings import DEFAULT_LOCALE, DEFAULT_TIMEZONE_ID, ScraperSettings
+from web_scraper.settings import (
+    DEFAULT_LOCALE,
+    DEFAULT_SEARXNG_URL,
+    DEFAULT_TIMEZONE_ID,
+    ScraperSettings,
+)
 from web_scraper.stealth import BrowserFetcher, FetchResult, HttpFetcher
 
 
@@ -147,7 +152,11 @@ async def run_scrape(
                 locale=config.locale,
             )
         )
-        engine = DiscoveryEngine(http_fetcher, max_pages=active_settings.max_pages)
+        engine = DiscoveryEngine(
+            http_fetcher,
+            max_pages=active_settings.max_pages,
+            searxng_base_url=active_settings.searxng_url,
+        )
         candidates = await engine.discover(config, known_urls=known_urls)
         _log_event(
             logger,
@@ -329,6 +338,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TIMEZONE_ID,
         help=f"IANA timezone for headless browser context (default: {DEFAULT_TIMEZONE_ID}).",
     )
+    parser.add_argument(
+        "--searxng-url",
+        default=DEFAULT_SEARXNG_URL,
+        help=f"Base URL for SearXNG search engine (default: {DEFAULT_SEARXNG_URL}).",
+    )
     return parser
 
 
@@ -346,6 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     engines = _split_csv(args.engines)
     domains = _split_csv(args.domains) if args.domains else None
     known_urls = _load_known_urls_file(args.known_urls_file) if args.known_urls_file else set()
+    settings = ScraperSettings(searxng_url=args.searxng_url)
 
     config = ScrapeConfig(
         seed_keyword=args.keyword,
@@ -367,6 +382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_writer=sys.stdout,
                 concurrency=args.concurrency,
                 browser_fallback=args.browser_fallback,
+                settings=settings,
             )
         )
     else:
@@ -378,6 +394,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     output_writer=writer,
                     concurrency=args.concurrency,
                     browser_fallback=args.browser_fallback,
+                    settings=settings,
                 )
             )
     return 0

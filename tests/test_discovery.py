@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -11,6 +12,7 @@ from web_scraper.discovery import (
     DiscoveryEngine,
     DuckDuckGoAdapter,
     GoogleNewsRssAdapter,
+    SearxngAdapter,
     build_search_query,
     unwrap_redirect_url,
 )
@@ -356,3 +358,47 @@ async def test_discovery_engine_none_early_stop_crawls_past_known_page() -> None
     )
     assert fetcher.fetch.await_count == 2
     assert [c.url for c in results] == ["https://reuters.com/3"]
+
+
+@pytest.mark.asyncio
+async def test_searxng_adapter_paginates_json_and_stops_on_empty() -> None:
+    page1 = json.dumps(
+        {
+            "results": [
+                {
+                    "url": "https://en.wikipedia.org/wiki/Web_scraping?utm_source=s",
+                    "title": "Web scraping - Wikipedia",
+                    "content": "<b>Web scraping</b> extracts data from websites.",
+                    "publishedDate": "2026-02-10T08:00:00Z",
+                }
+            ]
+        }
+    )
+    page2 = json.dumps({"results": []})
+    fetcher = _fake_fetcher(
+        [
+            FetchResult("http://localhost:8080/search", 200, page1, None),
+            FetchResult("http://localhost:8080/search", 200, page2, None),
+        ]
+    )
+    adapter = SearxngAdapter(
+        fetcher,
+        base_url="http://localhost:8080/",
+        max_pages=5,
+        categories="general",
+        engines="google,bing,wikipedia",
+    )
+    cfg = ScrapeConfig(seed_keyword="web scraping", search_engines=["searxng"])
+
+    pages = [page async for page in adapter.iter_pages(cfg)]
+    assert len(pages) == 1
+    assert fetcher.fetch.await_count == 2
+    assert pages[0][0].url == "https://en.wikipedia.org/wiki/Web_scraping"
+    assert pages[0][0].serp_snippet == "Web scraping extracts data from websites."
+    assert pages[0][0].serp_published_at == datetime(2026, 2, 10, 8, 0, tzinfo=UTC)
+
+    first_url: str = fetcher.fetch.call_args_list[0].args[0]
+    assert "format=json" in first_url
+    assert "language=id-ID" in first_url
+    assert "categories=general" in first_url
+    assert "engines=google%2Cbing%2Cwikipedia" in first_url

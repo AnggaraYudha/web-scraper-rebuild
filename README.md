@@ -11,8 +11,8 @@ while leaving domain-specific filtering and text cleaning to downstream consumer
 ScrapeConfig
    │
    ▼
-DiscoveryEngine (Google News RSS | Bing News RSS | DuckDuckGo HTML | Direct RSS/Atom)
-   │  lazy AsyncIterator pages + early-stop pagination + cross-engine dedup
+DiscoveryEngine (Google News RSS | Bing News RSS | DuckDuckGo HTML | Direct RSS/Atom | SearXNG JSON)
+   │  lazy AsyncIterator pages + optional early-stop pagination + cross-engine dedup
    ▼  [DiscoveryCandidate]
 run_scrape (Semaphore-bounded concurrency + AsyncExitStack)
    ├─► Fast path: HttpFetcher (curl_cffi Chrome TLS impersonation, jitter, 429/5xx backoff)
@@ -29,11 +29,12 @@ Output Sink (JsonlWriter | stdout JSONL | Python callback) + Structured JSON log
 
 | Module | Responsibility |
 |---|---|
+| `src/web_scraper/settings.py` | Centralized default constants (locale, UAs, viewport) and validated `ScraperSettings` tuning knobs |
 | `src/web_scraper/models.py` | Strict Pydantic v2 contracts (`ScrapeConfig`, `DiscoveryCandidate`, `ArticleRecord`), `UtcDatetime`, `ExtractionStatus`, crash-resilient `JsonlWriter` |
-| `src/web_scraper/stealth.py` | `FetchResult`, `HttpFetcher` (`curl_cffi` TLS impersonation, UA rotation, exponential backoff + jitter), `BrowserFetcher` (Playwright + stealth v2 toggle, rollback & reverse teardown) |
+| `src/web_scraper/stealth.py` | `FetchResult`, `HttpFetcher` (`curl_cffi` TLS impersonation, UA rotation, `Accept-Language`, exponential backoff + jitter), `BrowserFetcher` (Playwright + stealth v2 toggle, rollback & reverse teardown) |
 | `src/web_scraper/extractor.py` | Pure URL canonicalization, Public Suffix List domain extraction (`courlan`), body-based SHA-256 fingerprinting, `trafilatura` + `htmldate` 3-tier date cascade |
-| `src/web_scraper/discovery.py` | Pluggable `SearchAdapter` Protocol, Google/Bing RSS, multi-page DuckDuckGo HTML (cycle-guarded), Direct RSS/Atom, `DiscoveryEngine` with incremental early-stop |
-| `src/web_scraper/cli.py` | Concurrent `run_scrape`, structured JSON telemetry (`stderr`), Unix-friendly CLI (`--output -` to `stdout`) |
+| `src/web_scraper/discovery.py` | Pluggable `SearchAdapter` Protocol, Google/Bing RSS, multi-page DuckDuckGo HTML (cycle-guarded), Direct RSS/Atom, `SearxngAdapter` JSON metasearch, `DiscoveryEngine` with optional early-stop |
+| `src/web_scraper/cli.py` | Concurrent `run_scrape`, structured JSON telemetry (`stderr`), Unix-friendly CLI (`--output -` to `stdout`, `--locale`, `--timezone`, `--early-stop`, `--searxng-url`) |
 | `src/web_scraper/__init__.py` | Public library facade with PEP 562 lazy `run_scrape` export (0 `runpy` warnings) |
 
 ## Quickstart
@@ -48,19 +49,32 @@ uv sync
 # Stream JSONL articles to stdout (logs go to stderr, safe to pipe into jq)
 uv run python -m web_scraper.cli --keyword "AI regulation" --engines google,bing --max-results 10 --output -
 
-# Write to a JSONL file with incremental known-URLs early-stop
-uv run python -m web_scraper.cli --keyword "AI regulation" --known-urls-file seen.txt --output data/articles.jsonl
+# Incremental run with known URLs + opt-in early-stop threshold
+uv run python -m web_scraper.cli --keyword "AI regulation" --known-urls-file seen.txt --early-stop 0.8 --output data/articles.jsonl
+
+# General-web search via self-hosted SearXNG (Google, Bing, Wikipedia, Reddit, etc.)
+uv run python -m web_scraper.cli --keyword "Python asyncio" --engines searxng --searxng-url http://localhost:8080 --locale en-US --timezone UTC
 ```
 
 ### Use as a Python Library
 ```python
 import asyncio
-from web_scraper import ScrapeConfig, run_scrape
+from web_scraper import ScrapeConfig, ScraperSettings, run_scrape
 
 cfg = ScrapeConfig(
-    seed_keyword="AI regulation", search_engines=["google", "duckduckgo"], max_results=10
+    seed_keyword="AI regulation",
+    search_engines=["google", "duckduckgo"],
+    max_results=10,
+    early_stop_threshold=None,  # deep crawl past known pages
 )
-records = asyncio.run(run_scrape(cfg, concurrency=3))
+settings = ScraperSettings(max_pages=5, http_timeout=20.0)
+records = asyncio.run(run_scrape(cfg, settings=settings))
+```
+
+### Optional: Local SearXNG Container
+Enable `json` output in `searxng/settings.yml` (`search.formats: [html, json]`), then start SearXNG:
+```bash
+docker run -d --name searxng -p 8080:8080 -v "$PWD/searxng:/etc/searxng" searxng/searxng:latest
 ```
 
 ### Run via Docker (Multi-Stage, Non-Root)

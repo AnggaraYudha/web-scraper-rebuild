@@ -9,6 +9,7 @@ from web_scraper.discovery import (
     DuckDuckGoAdapter,
     GoogleNewsRssAdapter,
     SearchAdapter,
+    SearxngAdapter,
     build_search_query,
     unwrap_redirect_url,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "JsonlWriter",
     "ScrapeConfig",
     "ScraperSettings",
+    "SearxngAdapter",
     "SearchAdapter",
     "build_search_query",
     "compute_content_hash",
