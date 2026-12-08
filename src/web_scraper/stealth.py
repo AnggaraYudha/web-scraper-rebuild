@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 from curl_cffi.requests import AsyncSession
-from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Playwright,
+    async_playwright,
+)
+from playwright.async_api import (
+    TimeoutError as PlaywrightTimeoutError,
+)
 from playwright_stealth import Stealth
 
 from web_scraper.settings import (
@@ -294,22 +302,49 @@ class BrowserFetcher:
         self,
         url: str,
         *,
-        wait_until: Literal["commit", "domcontentloaded", "load", "networkidle"] = "networkidle",
+        wait_until: Literal["commit", "domcontentloaded", "load", "networkidle"] = (
+            "domcontentloaded"
+        ),
         timeout_ms: int | None = None,
         settle_ms: int = 0,
+        networkidle_timeout_ms: int = 5_000,
         screenshot_path: str | Path | None = None,
     ) -> FetchResult:
         """Render a URL in a fresh isolated tab and return its structured FetchResult."""
         if self._context is None:
             raise RuntimeError("BrowserFetcher must be entered as an async context manager")
+        if settle_ms < 0:
+            raise ValueError("settle_ms must be >= 0")
+        if networkidle_timeout_ms < 0:
+            raise ValueError("networkidle_timeout_ms must be >= 0")
 
+        effective_timeout = timeout_ms if timeout_ms is not None else self.timeout_ms
         page = await self._context.new_page()
+        last_doc_status: int | None = None
+
+        def _on_response(resp: Any) -> None:
+            nonlocal last_doc_status
+            if resp.request.is_navigation_request() and resp.frame == page.main_frame:
+                last_doc_status = resp.status
+
+        page.on("response", _on_response)
         try:
-            response = await page.goto(
-                url,
-                wait_until=wait_until,
-                timeout=timeout_ms if timeout_ms is not None else self.timeout_ms,
-            )
+            try:
+                response = await page.goto(url, wait_until=wait_until, timeout=effective_timeout)
+            except PlaywrightTimeoutError:
+                # If an ad-heavy site already navigated past about:blank before load/networkidle
+                # timed out, salvage the rendered DOM rather than discarding the article.
+                if wait_until in ("load", "networkidle") and page.url and page.url != "about:blank":
+                    response = None
+                else:
+                    raise
+
+            if wait_until != "networkidle" and networkidle_timeout_ms > 0:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=networkidle_timeout_ms)
+                except PlaywrightTimeoutError:
+                    pass
+
             if settle_ms > 0:
                 await page.wait_for_timeout(settle_ms)
             if screenshot_path is not None:
@@ -317,9 +352,24 @@ class BrowserFetcher:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 await page.screenshot(path=str(out_path), full_page=True)
 
-            html = await page.content()
+            try:
+                html = await page.content()
+            except Exception as content_exc:
+                # Client-side JS redirects can trigger a navigation right as content() runs.
+                if "navigating" not in str(content_exc).lower():
+                    raise
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=effective_timeout)
+                except PlaywrightTimeoutError:
+                    pass
+                html = await page.content()
+
             final_url = page.url
-            status_code = response.status if response is not None else None
+            status_code = (
+                last_doc_status
+                if last_doc_status is not None
+                else (response.status if response is not None else None)
+            )
 
             if status_code is not None and 200 <= status_code < 300:
                 error = None

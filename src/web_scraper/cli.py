@@ -99,6 +99,9 @@ def _emit_record(output_writer: Any, record: ArticleRecord) -> None:
 
 
 def _needs_browser_fallback(fetch_result: FetchResult, record: ArticleRecord) -> bool:
+    # Dead URLs (404/410) won't magically appear in Chromium; skip launching a tab for them.
+    if fetch_result.status_code in (404, 410):
+        return False
     if record.extraction_status in (
         ExtractionStatus.FAILED,
         ExtractionStatus.TOO_SHORT_OR_BLOCKED,
@@ -226,10 +229,13 @@ async def run_scrape(
                         seed_keyword=config.seed_keyword,
                         min_article_words=active_settings.min_article_words,
                     )
-                    # Keep the original partial record if Chromium itself failed/timed out.
+                    # Keep the original partial record if Chromium itself failed/timed out,
+                    # unless the original had 0 words (e.g. a JS redirect stub) and Chromium
+                    # reached a real HTTP response (such as a publisher 403).
                     if (
                         fallback_record.extraction_status != ExtractionStatus.FAILED
                         or record.extraction_status == ExtractionStatus.FAILED
+                        or (record.word_count == 0 and browser_result.status_code is not None)
                     ):
                         record = fallback_record
 

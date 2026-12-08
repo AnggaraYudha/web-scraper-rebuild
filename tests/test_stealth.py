@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from web_scraper import stealth as stealth_mod
 from web_scraper.stealth import BrowserFetcher, FetchResult, HttpFetcher
@@ -183,6 +184,7 @@ async def test_browser_fetcher_stealth_and_reverse_teardown(
     mock_response = MagicMock(status=200)
     mock_page = MagicMock(url="https://bot.sannysoft.com/")
     mock_page.goto = AsyncMock(return_value=mock_response)
+    mock_page.wait_for_load_state = AsyncMock()
     mock_page.wait_for_timeout = AsyncMock()
     mock_page.screenshot = AsyncMock()
     mock_page.content = AsyncMock(return_value="<html>ok</html>")
@@ -256,3 +258,97 @@ async def test_browser_fetcher_requires_context_manager() -> None:
     fetcher = BrowserFetcher()
     with pytest.raises(RuntimeError):
         await fetcher.fetch("https://example.com")
+
+
+def _patch_browser_page(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_page: MagicMock,
+) -> None:
+    mock_context = MagicMock()
+    mock_context.new_page = AsyncMock(return_value=mock_page)
+    mock_context.close = AsyncMock()
+
+    mock_browser = MagicMock()
+    mock_browser.new_context = AsyncMock(return_value=mock_context)
+    mock_browser.close = AsyncMock()
+
+    mock_pw = MagicMock()
+    mock_pw.chromium.launch = AsyncMock(return_value=mock_browser)
+
+    mock_pw_cm = MagicMock()
+    mock_pw_cm.__aenter__ = AsyncMock(return_value=mock_pw)
+    mock_pw_cm.__aexit__ = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(stealth_mod, "async_playwright", MagicMock(return_value=mock_pw_cm))
+
+
+@pytest.mark.asyncio
+async def test_browser_fetcher_tolerates_networkidle_timeout_and_tracks_redirect_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handlers: dict[str, Any] = {}
+    main_frame = object()
+
+    mock_page = MagicMock(url="https://publisher.example/article", main_frame=main_frame)
+    mock_page.on = MagicMock(side_effect=lambda event, fn: handlers.__setitem__(event, fn))
+
+    async def fake_goto(*_args: Any, **_kwargs: Any) -> Any:
+        # Initial stub returns 200, then JS redirect triggers a 403 main-frame response.
+        resp1 = MagicMock(status=200, frame=main_frame)
+        resp1.request.is_navigation_request.return_value = True
+        resp2 = MagicMock(status=403, frame=main_frame)
+        resp2.request.is_navigation_request.return_value = True
+        handlers["response"](resp1)
+        handlers["response"](resp2)
+        return resp1
+
+    mock_page.goto = AsyncMock(side_effect=fake_goto)
+    mock_page.wait_for_load_state = AsyncMock(
+        side_effect=[PlaywrightTimeoutError("networkidle timeout"), None]
+    )
+    mock_page.content = AsyncMock(
+        side_effect=[
+            RuntimeError("Unable to retrieve content because the page is navigating"),
+            "<html>blocked</html>",
+        ]
+    )
+    mock_page.close = AsyncMock()
+    _patch_browser_page(monkeypatch, mock_page)
+
+    async with BrowserFetcher(use_stealth=False) as fetcher:
+        result = await fetcher.fetch("https://news.google.com/rss/articles/abc")
+
+    assert result.status_code == 403
+    assert result.error == "HTTP 403"
+    assert result.final_url == "https://publisher.example/article"
+    assert result.html == "<html>blocked</html>"
+    mock_page.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_browser_fetcher_explicit_networkidle_salvages_loaded_dom_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handlers: dict[str, Any] = {}
+    main_frame = object()
+    mock_page = MagicMock(url="https://npr.org/story", main_frame=main_frame)
+    mock_page.on = MagicMock(side_effect=lambda event, fn: handlers.__setitem__(event, fn))
+
+    async def timeout_after_nav(*_args: Any, **_kwargs: Any) -> Any:
+        resp = MagicMock(status=200, frame=main_frame)
+        resp.request.is_navigation_request.return_value = True
+        handlers["response"](resp)
+        raise PlaywrightTimeoutError("Timeout 15000ms exceeded")
+
+    mock_page.goto = AsyncMock(side_effect=timeout_after_nav)
+    mock_page.content = AsyncMock(return_value="<html><body>Full story</body></html>")
+    mock_page.close = AsyncMock()
+    _patch_browser_page(monkeypatch, mock_page)
+
+    async with BrowserFetcher(use_stealth=False) as fetcher:
+        result = await fetcher.fetch("https://npr.org/story", wait_until="networkidle")
+
+    assert result.status_code == 200
+    assert result.error is None
+    assert result.html == "<html><body>Full story</body></html>"
+    assert result.final_url == "https://npr.org/story"

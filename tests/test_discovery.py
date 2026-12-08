@@ -402,3 +402,28 @@ async def test_searxng_adapter_paginates_json_and_stops_on_empty() -> None:
     assert "language=id-ID" in first_url
     assert "categories=general" in first_url
     assert "engines=google%2Cbing%2Cwikipedia" in first_url
+
+
+@pytest.mark.asyncio
+async def test_discovery_filters_malformed_and_empty_host_urls() -> None:
+    searx_payload = json.dumps(
+        {
+            "results": [
+                {"url": "http:///go/v1/broken-brave-redirect", "title": "Broken"},
+                {"url": "javascript:void(0)", "title": "JS link"},
+                {"url": "mailto:editor@example.com", "title": "Mail"},
+                {"url": "https://en.wikipedia.org/wiki/Python", "title": "Python"},
+            ]
+        }
+    )
+    fetcher = _fake_fetcher(
+        [
+            FetchResult("http://localhost:8080/search", 200, searx_payload, None),
+            FetchResult("http://localhost:8080/search", 200, json.dumps({"results": []}), None),
+        ]
+    )
+    cfg = ScrapeConfig(seed_keyword="python", search_engines=["searxng"], max_results=5)
+    results = await DiscoveryEngine(fetcher).discover(cfg)
+
+    assert [c.url for c in results] == ["https://en.wikipedia.org/wiki/Python"]
+    assert results[0].serp_rank == 1

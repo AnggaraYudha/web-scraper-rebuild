@@ -53,6 +53,17 @@ def build_search_query(
     return " ".join(part for part in parts if part)
 
 
+def _is_valid_http_url(url: str) -> bool:
+    """Return True only for absolute http(s) URLs with a routable hostname."""
+    parsed = urlsplit(url.strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    return "." in host or ":" in host or host == "localhost"
+
+
 def unwrap_redirect_url(url: str) -> str:
     """Unwrap DuckDuckGo (uddg=) and Bing (url=) redirect links and canonicalize the target."""
     candidate = url.strip()
@@ -148,12 +159,15 @@ def _parse_rss_or_atom(
             raw_link = (item.findtext("link") or "").strip()
             if not raw_link:
                 continue
+            resolved_url = unwrap_redirect_url(raw_link)
+            if not _is_valid_http_url(resolved_url):
+                continue
             snippet = _strip_html(item.findtext("description")) or _strip_html(
                 item.findtext("title")
             )
             candidates.append(
                 DiscoveryCandidate(
-                    url=unwrap_redirect_url(raw_link),
+                    url=resolved_url,
                     search_engine=search_engine,
                     serp_rank=rank,
                     serp_snippet=snippet,
@@ -168,11 +182,14 @@ def _parse_rss_or_atom(
         raw_link = _extract_atom_link(entry)
         if not raw_link:
             continue
+        resolved_url = unwrap_redirect_url(raw_link)
+        if not _is_valid_http_url(resolved_url):
+            continue
         summary = _strip_html(_first_atom_text(entry, "summary", "content", "title"))
         pub_date = _parse_pub_date(_first_atom_text(entry, "published", "updated"))
         candidates.append(
             DiscoveryCandidate(
-                url=unwrap_redirect_url(raw_link),
+                url=resolved_url,
                 search_engine=search_engine,
                 serp_rank=rank,
                 serp_snippet=summary,
@@ -309,6 +326,9 @@ def _parse_ddg_page(
         href = (link_nodes[0].get("href") or "").strip()
         if not href:
             continue
+        resolved_url = unwrap_redirect_url(href)
+        if not _is_valid_http_url(resolved_url):
+            continue
 
         snippet_nodes = node.xpath(f".//*[{_has_class('result__snippet')}]")
         raw_snippet = snippet_nodes[0].text_content() if snippet_nodes else ""
@@ -316,7 +336,7 @@ def _parse_ddg_page(
 
         candidates.append(
             DiscoveryCandidate(
-                url=unwrap_redirect_url(href),
+                url=resolved_url,
                 search_engine=search_engine,
                 serp_rank=rank,
                 serp_snippet=snippet,
@@ -474,12 +494,15 @@ class SearxngAdapter:
                 raw_url = item.get("url")
                 if not isinstance(raw_url, str) or not raw_url.strip():
                     continue
+                resolved_url = unwrap_redirect_url(raw_url)
+                if not _is_valid_http_url(resolved_url):
+                    continue
 
                 snippet = _strip_html(item.get("content")) or _strip_html(item.get("title"))
                 pub_date = _parse_pub_date(item.get("publishedDate"))
                 page_candidates.append(
                     DiscoveryCandidate(
-                        url=unwrap_redirect_url(raw_url),
+                        url=resolved_url,
                         search_engine=self.name,
                         serp_rank=rank,
                         serp_snippet=snippet,
@@ -562,6 +585,8 @@ class DiscoveryEngine:
                 known_on_page = 0
                 for candidate in page:
                     canonical = unwrap_redirect_url(candidate.url)
+                    if not _is_valid_http_url(canonical):
+                        continue
                     if is_known(canonical):
                         known_on_page += 1
                         continue

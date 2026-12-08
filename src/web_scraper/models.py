@@ -93,9 +93,16 @@ class ScrapeConfig(BaseModel):
     def _clean_target_domains(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return None
-        cleaned = [domain.strip().lower().removeprefix("www.") for domain in value]
-        if any(not domain for domain in cleaned):
-            raise ValueError("target_domain must not be blank")
+        cleaned: list[str] = []
+        for entry in value:
+            stripped = entry.strip()
+            if not stripped:
+                raise ValueError("target_domains entries must not be blank")
+            # Preserve path casing on full URLs (e.g., case-sensitive RSS feed paths).
+            if stripped.lower().startswith(("http://", "https://")):
+                cleaned.append(stripped)
+            else:
+                cleaned.append(stripped.lower().removeprefix("www."))
         return cleaned
 
     @model_validator(mode="after")

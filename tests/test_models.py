@@ -52,7 +52,7 @@ def test_scrape_config_normalizes_inputs_and_date_range() -> None:
     cfg = ScrapeConfig(
         seed_keyword="  AI policy  ",
         search_engines=["Google", " Bing "],
-        target_domains=["www.Reuters.com", "bbc.co.uk"],
+        target_domains=["www.Reuters.com", "bbc.co.uk", "https://lwn.net/Headlines/newrss"],
         date_range=("2025-01-01T00:00:00Z", "2025-02-01T02:00:00+02:00"),  # type: ignore[arg-type]
         max_results=25,
         early_stop_threshold=0.75,
@@ -61,7 +61,7 @@ def test_scrape_config_normalizes_inputs_and_date_range() -> None:
 
     assert cfg.seed_keyword == "AI policy"
     assert cfg.search_engines == ["google", "bing"]
-    assert cfg.target_domains == ["reuters.com", "bbc.co.uk"]
+    assert cfg.target_domains == ["reuters.com", "bbc.co.uk", "https://lwn.net/Headlines/newrss"]
     assert cfg.date_range == (
         datetime(2025, 1, 1, 0, 0, tzinfo=UTC),
         datetime(2025, 2, 1, 0, 0, tzinfo=UTC),

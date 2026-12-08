@@ -215,3 +215,51 @@ def test_cli_stdout_purity_and_paired_date_validation(
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--keyword", "chips", "--date-from", "2025-01-01"])
     assert exc_info.value.code == 2
+
+
+@pytest.mark.asyncio
+async def test_browser_fallback_skips_404_and_preserves_redirected_403(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rss = _rss_xml(["https://example.com/missing", "https://news.google.com/rss/articles/cato"])
+    stub_html = "<html><head><title>Google News</title></head><body></body></html>"
+    http_cls, _ = _make_fetcher_cls(
+        {
+            "https://news.google.com/rss/search": FetchResult(
+                "https://news.google.com/rss/search", 200, rss, None
+            ),
+            "https://example.com/missing": FetchResult(
+                "https://example.com/missing", 404, "", "https://example.com/missing", "HTTP 404"
+            ),
+            "https://news.google.com/rss/articles/cato": FetchResult(
+                "https://news.google.com/rss/articles/cato",
+                200,
+                stub_html,
+                "https://news.google.com/rss/articles/cato",
+            ),
+        }
+    )
+    browser_cls, browser_inst = _make_fetcher_cls(
+        {
+            "https://news.google.com/rss/articles/cato": FetchResult(
+                "https://news.google.com/rss/articles/cato",
+                403,
+                "<html>Forbidden</html>",
+                "https://www.cato.org/blog/ai-policy",
+                "HTTP 403",
+            ),
+        }
+    )
+    monkeypatch.setattr(cli, "HttpFetcher", http_cls)
+    monkeypatch.setattr(cli, "BrowserFetcher", browser_cls)
+
+    cfg = ScrapeConfig(seed_keyword="ai policy", search_engines=["google"], max_results=5)
+    records = await cli.run_scrape(cfg, browser_fallback=True)
+
+    # 404 must not invoke Chromium; only the 0-word redirect stub triggers fallback.
+    assert browser_inst.fetch.await_count == 1
+    assert records[0].extraction_status == ExtractionStatus.FAILED
+    assert records[0].canonical_url == "https://example.com/missing"
+    assert records[1].extraction_status == ExtractionStatus.FAILED
+    assert records[1].canonical_url == "https://www.cato.org/blog/ai-policy"
+    assert records[1].source_domain == "cato.org"
