@@ -72,10 +72,58 @@ records = asyncio.run(run_scrape(cfg, settings=settings))
 ```
 
 ### Optional: Local SearXNG Container
-Enable `json` output in `searxng/settings.yml` (`search.formats: [html, json]`), then start SearXNG:
+General-web `searxng` runs talk to a local SearXNG instance over HTTP (`http://localhost:8080`).
+This repo includes a ready-to-use config at `scripts/searxng.yml` (JSON API enabled, local limiter off, bound to `127.0.0.1:8080`). Mount it read-only (`:ro`) so the container cannot `chown` host files:
 ```bash
-docker run -d --name searxng -p 8080:8080 -v "$PWD/searxng:/etc/searxng" searxng/searxng:latest
+# Start SearXNG (Linux; uses host network to avoid bridge DNS/timeout issues)
+docker run -d --name web-scraper-searxng --network host \
+  -e SEARXNG_CONTACT_URL=mailto:web-scraper-dev@localhost \
+  -v "$PWD/scripts/searxng.yml:/etc/searxng/settings.yml:ro" \
+  searxng/searxng:latest
+
+# Verify JSON API responds
+curl -sS "http://127.0.0.1:8080/search?q=python&format=json" | head -c 500
+
+# Stop & remove when finished
+docker rm -f web-scraper-searxng
 ```
+> **macOS / Windows Docker Desktop:** `--network host` is Linux-only. Set `bind_address: "0.0.0.0"` in `scripts/searxng.yml` and replace `--network host` with `-p 127.0.0.1:8080:8080`.
+
+### Reproducing the Topic-Modeling Corpus (Grand Scrape)
+`scripts/run_grand_scrape.py` runs a 32-job bilingual (EN + ID) scrape across news RSS, direct RSS feeds, and SearXNG general web (~1,100 target records, resumable via `state.json` and `seen_urls.txt`).
+
+```bash
+# 1. Install dependencies and Playwright Chromium (required for JS/403 browser fallback)
+uv sync
+uv run playwright install chromium
+
+# 2. Start local SearXNG (required for the general-web runs)
+docker run -d --name web-scraper-searxng --network host \
+  -e SEARXNG_CONTACT_URL=mailto:web-scraper-dev@localhost \
+  -v "$PWD/scripts/searxng.yml:/etc/searxng/settings.yml:ro" \
+  searxng/searxng:latest
+
+# 3. Optional smoke test (5 small runs -> data/pilot_scrape/)
+uv run python scripts/run_grand_scrape.py --mode pilot --concurrency 3
+
+# 4. Run the full 32-job corpus scrape (-> data/grand_scrape/)
+#    Safe to interrupt and re-run: completed slugs in state.json are skipped automatically.
+#    Pass --out-dir <path> for a fresh output directory, or --no-browser-fallback to skip Playwright.
+uv run python scripts/run_grand_scrape.py --mode grand --concurrency 4
+
+# 5. Re-run the quality audit offline anytime (no Docker or network needed)
+uv run python scripts/run_grand_scrape.py --mode audit
+
+# 6. Stop SearXNG when finished
+docker rm -f web-scraper-searxng
+```
+
+Output files written to `data/grand_scrape/` (gitignored):
+- `corpus.jsonl` — scraped `ArticleRecord` lines (one JSON object per line)
+- `manifest.json` — topic cluster metadata for every run slug
+- `state.json` & `seen_urls.txt` — checkpoint state for resuming interrupted runs
+- `telemetry.jsonl` — structured scrape telemetry (`stderr` mirror)
+- `audit_report.json` — corpus quality summary generated at the end of a run or via `--mode audit`
 
 ### Run via Docker (Multi-Stage, Non-Root)
 ```bash

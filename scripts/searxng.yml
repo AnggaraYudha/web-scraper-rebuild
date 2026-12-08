@@ -1,0 +1,50 @@
+# Minimal local-only SearXNG config for web-scraper general-web runs.
+# Mount read-only into the searxng/searxng container so it cannot overwrite/chown the file:
+#   docker run -d --name web-scraper-searxng --network host \
+#     -e SEARXNG_CONTACT_URL=mailto:web-scraper-dev@localhost \
+#     -v "$PWD/scripts/searxng.yml:/etc/searxng/settings.yml:ro" \
+#     searxng/searxng:latest
+
+use_default_settings: true
+
+general:
+  # Required by the Wikipedia engine's User-Agent policy.
+  contact_url: "mailto:web-scraper-dev@localhost"
+
+server:
+  # Localhost-only placeholder key; do not expose this instance publicly.
+  secret_key: "web-scraper-local-dev-searxng-secret-key"
+  limiter: false
+  # Use "0.0.0.0" + `-p 127.0.0.1:8080:8080` instead of `--network host` on macOS/Windows.
+  bind_address: "127.0.0.1"
+  port: 8080
+
+outgoing:
+  request_timeout: 8.0
+  max_request_timeout: 12.0
+
+search:
+  formats:
+    - html
+    - json
+
+# Keep fast, reliable engines enabled; disable noisy, rate-limited, or ISP-blocked ones.
+engines:
+  - name: google cse
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: bing
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: startpage
+    disabled: true
+  - name: qwant
+    disabled: true
+  - name: wikidata
+    disabled: true
